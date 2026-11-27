@@ -1,0 +1,124 @@
+# ============================================================
+# Manifiesto de Kubernetes (K8s) — Clúster de Telemetría SIMURG CanSat
+# Incluye: Namespace, PersistentVolumeClaim, Deployment (3 réplicas),
+# Service (LoadBalancer) e Ingress (Nginx).
+# ============================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: simurg-cansat
+  labels:
+    project: simurg-cansat
+    unit: sistemas-distribuidos
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: telemetry-csv-pvc
+  namespace: simurg-cansat
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cansat-ground-station
+  namespace: simurg-cansat
+  labels:
+    app: cansat-telemetry
+    tier: backend-decoder
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: cansat-telemetry
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: cansat-telemetry
+    spec:
+      containers:
+        - name: cansat-fastapi
+          image: ghcr.io/1210345-droid/cansat-ground-station:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: http-ws
+          env:
+            - name: SIMULATE_SERIAL
+              value: "true"
+            - name: BAUD_RATE
+              value: "115200"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          livenessProbe:
+            httpGet:
+              path: /api/telemetria
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /api/telemetria
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: telemetry-storage
+              mountPath: /app/logs
+      volumes:
+        - name: telemetry-storage
+          persistentVolumeClaim:
+            claimName: telemetry-csv-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cansat-telemetry-service
+  namespace: simurg-cansat
+spec:
+  type: LoadBalancer
+  selector:
+    app: cansat-telemetry
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cansat-telemetry-ingress
+  namespace: simurg-cansat
+  annotations:
+    nginx.ingress.kubernetes.io/websocket-services: "cansat-telemetry-service"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: simurg.cansat.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cansat-telemetry-service
+                port:
+                  number: 80

@@ -1,0 +1,80 @@
+---
+# ============================================================
+# Ansible Playbook — Aprovisionamiento de Infraestructura SIMURG CanSat
+# Configura:
+#   1. Servicios de Red: OpenSSH Server, subsistema SFTP, Nginx Reverse Proxy y Postfix (Alertas Mail)
+#   2. Motor de Contenedores: Docker Engine + Docker Compose plugin
+#   3. Permisos de puerto Serial (/dev/ttyUSB0 - grupo dialout)
+#   4. Despliegue del Clúster de Contenedores de la Estación Terrena
+# ============================================================
+- name: Aprovisionamiento del Clúster de Estación Terrena SIMURG CanSat
+  hosts: all
+  become: true
+  vars:
+    project_dir: /opt/simurg-cansat
+    sftp_user: simurg_telemetry
+
+  tasks:
+    - name: 1. Actualizar caché de paquetes APT
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: 2. Instalar servicios de red requeridos (SSH, SFTP, Nginx, Mailutils, Docker)
+      apt:
+        name:
+          - openssh-server
+          - nginx
+          - postfix
+          - mailutils
+          - docker.io
+          - docker-compose
+          - python3-pip
+          - python3-venv
+          - curl
+          - git
+        state: present
+
+    - name: 3. Habilitar y arrancar demonios de red y contenedores (SSH, Nginx, Docker)
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+      loop:
+        - ssh
+        - nginx
+        - docker
+
+    - name: 4. Crear usuario dedicado para transferencia segura SFTP de logs CSV de vuelo
+      user:
+        name: "{{ sftp_user }}"
+        groups: dialout,docker
+        shell: /bin/bash
+        create_home: yes
+
+    - name: 5. Configurar subsistema SFTP en /etc/ssh/sshd_config
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?Subsystem\s+sftp'
+        line: 'Subsystem sftp internal-sftp'
+        state: present
+      notify: Reiniciar SSH
+
+    - name: 6. Sincronizar archivos del proyecto al nodo (/opt/simurg-cansat)
+      copy:
+        src: ../
+        dest: "{{ project_dir }}"
+        owner: "{{ sftp_user }}"
+        group: "{{ sftp_user }}"
+        mode: '0755'
+
+    - name: 7. Construir y levantar el clúster de contenedores con Docker Compose
+      command: docker-compose up -d --build
+      args:
+        chdir: "{{ project_dir }}"
+
+  handlers:
+    - name: Reiniciar SSH
+      systemd:
+        name: ssh
+        state: restarted

@@ -1,0 +1,56 @@
+# ============================================================
+# GitHub Actions — Pipeline CI/CD para SIMURG CanSat
+# Automatiza:
+#   1. Pruebas unitarias del decodificador de tramas CSV (12/16 campos y 9 campos)
+#   2. Construcción de la imagen Docker del microservicio FastAPI
+#   3. Prueba de integración del contenedor y verificación de endpoints REST/Salud
+# ============================================================
+name: CI/CD — Build, Test & Containerize SIMURG CanSat
+
+on:
+  push:
+    branches: [ "main", "master", "feature/**" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  test-and-containerize:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: 2. Configurar entorno Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 3. Instalar dependencias y validar sintaxis
+        run: |
+          pip install -r requirements.txt
+          python -m py_compile main.py
+
+      - name: 4. Ejecutar pruebas de decodificación de tramas LoRa (12 y 9 campos)
+        run: |
+          python -c "
+          import main
+          p1, c1 = main.parse_csv_line('Sim1,00012.3,00012,+0450.2,095432,+24.5,+025.193200,-099.824100,+0452.0,+025.193500,-099.824500,+0440.1')
+          assert p1 is not None and p1['pkt'] == 12 and p1['primaria']['presion_pa'] == 95432
+          p2, c2 = main.parse_csv_line('12,450.2,24.5,25.1932,-99.8241,9.81,25.1935,-99.8245,1')
+          assert p2 is not None and p2['pkt'] == 12 and p2['secundaria']['enlace_activo'] is True
+          assert main.parse_csv_line('trama,corrupta,invalida') is None
+          print('Pruebas de decodificacion superadas con exito!')
+          "
+
+      - name: 5. Construir imagen Docker del contenedor
+        run: |
+          docker build -t simurg-cansat-backend:ci .
+
+      - name: 6. Levantar contenedor en modo simulación y probar API REST
+        run: |
+          docker run -d --name cansat-test -p 8000:8000 -e SIMULATE_SERIAL=true simurg-cansat-backend:ci
+          sleep 4
+          curl -f http://127.0.0.1:8000/api/telemetria
+          curl -f http://127.0.0.1:8000/api/telemetria/historial
+          docker stop cansat-test

@@ -1,0 +1,72 @@
+# ============================================================
+# Docker Compose — Clúster de Contenedores con Balanceo Nginx
+# Servicios:
+#   - cansat-node-1, cansat-node-2: Réplicas de procesamiento y decodificación
+#   - nginx-lb: Proxy Inverso y Balanceador de Carga HTTP + WebSockets
+#   - sftp-telemetry: Servidor SSH/SFTP para extracción segura de logs CSV
+# ============================================================
+version: "3.9"
+
+services:
+  cansat-node-1:
+    build: .
+    container_name: simurg-cansat-node1
+    restart: unless-stopped
+    environment:
+      - SIMULATE_SERIAL=${SIMULATE_SERIAL:-true}
+      - SERIAL_PORT=${SERIAL_PORT:-/dev/ttyUSB0}
+      - BAUD_RATE=${BAUD_RATE:-115200}
+      - NODE_NAME=cansat-node-1
+    volumes:
+      - telemetry_logs:/app/logs
+    # Descomentar en producción cuando la Heltec LoRa esté conectada por USB:
+    # devices:
+    #   - "/dev/ttyUSB0:/dev/ttyUSB0"
+    networks:
+      - cansat_cluster_net
+
+  cansat-node-2:
+    build: .
+    container_name: simurg-cansat-node2
+    restart: unless-stopped
+    environment:
+      - SIMULATE_SERIAL=true
+      - NODE_NAME=cansat-node-2
+    volumes:
+      - telemetry_logs:/app/logs
+    networks:
+      - cansat_cluster_net
+
+  nginx-lb:
+    image: nginx:1.25-alpine
+    container_name: simurg-nginx-lb
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - cansat-node-1
+      - cansat-node-2
+    networks:
+      - cansat_cluster_net
+
+  sftp-telemetry:
+    image: atmoz/sftp:alpine
+    container_name: simurg-sftp-server
+    restart: unless-stopped
+    ports:
+      - "2222:22"
+    volumes:
+      - telemetry_logs:/home/simurg/logs
+    command: simurg:cansat2026:1001
+    networks:
+      - cansat_cluster_net
+
+volumes:
+  telemetry_logs:
+    driver: local
+
+networks:
+  cansat_cluster_net:
+    driver: bridge
